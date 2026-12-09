@@ -1,6 +1,6 @@
 ## Thread Pool
 
-Tale Engine provides a built-in general purpose thread pool for executing asynchronous and parallel workloads across multiple worker threads.
+Fast provides a built-in general purpose thread pool for executing asynchronous and parallel workloads across multiple worker threads.
 
 The implementation uses per-worker task queues with work stealing to distribute workloads efficiently while keeping synchronization overhead low.
 
