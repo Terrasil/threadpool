@@ -1,8 +1,8 @@
 ## Thread Pool
 
-Fast provides a built-in general purpose thread pool for executing asynchronous and parallel workloads across multiple worker threads.
+Thread Pool is a general-purpose header-only C++26 library for executing asynchronous and parallel workloads across multiple worker threads.
 
-The implementation uses per-worker task queues with work stealing to distribute workloads efficiently while keeping synchronization overhead low.
+The implementation uses per-worker task queues with work stealing to distribute workloads while minimizing synchronization overhead.
 
 ### Features
 
@@ -14,20 +14,21 @@ The implementation uses per-worker task queues with work stealing to distribute 
 * FIFO work stealing between workers
 * Non-blocking stealing attempts using `try_lock`
 * Rotating work stealing targets
-* Worker sleeping when no work is available
-* Efficient wake-up when new tasks are submitted
+* Worker sleeping and wake-up notifications
 * Move-only task support
 * Task groups
 * Futures with return values
 * Exception propagation through futures
 * Graceful shutdown
-* Waiting for all submitted work to complete
 * Dynamically growing internal task queues
+* No external dependencies
 
 ### Basic Usage
 
+Add the `include` directory to the compiler's include paths.
+
 ```cpp
-#include <te/utils/ThreadPool.hpp>
+#include <threadpool/thread_pool.h>
 
 te::thread_pool pool;
 
@@ -38,11 +39,7 @@ pool.enqueue([] {
 pool.wait();
 ```
 
-By default, the pool creates a number of worker threads based on:
-
-```cpp
-std::thread::hardware_concurrency()
-```
+By default, the pool uses `std::thread::hardware_concurrency()` to determine the number of workers. If the requested or detected count is zero, one worker is created.
 
 A custom number of workers can also be specified:
 
@@ -67,7 +64,7 @@ for (std::size_t i = 0; i < 100; ++i) {
 group.wait();
 ```
 
-Waiting on a task group does not require waiting for unrelated tasks submitted to the same pool.
+Each group must remain alive until its associated tasks have completed. A group wait does not require waiting for unrelated tasks.
 
 ### Futures
 
@@ -83,94 +80,48 @@ auto future = pool.enqueue_future([] {
 const auto result = future.get();
 ```
 
-Tasks returning `void` are also supported:
-
-```cpp
-auto future = pool.enqueue_future([] {
-    // Execute asynchronous work.
-});
-
-future.get();
-```
-
-Exceptions thrown by future tasks are captured and propagated through `std::future::get()`.
+Both value-returning and `void` tasks are supported. Exceptions thrown by future tasks are propagated through `std::future::get()`. An uncaught exception escaping an ordinary task terminates the process.
 
 ### Work Distribution
 
-New tasks are distributed between workers using round robin scheduling.
+New tasks are assigned to workers using round robin scheduling. Each worker executes tasks from the local end of its queue in LIFO order. Idle workers attempt to steal older tasks from other queues in FIFO order.
 
-Each worker processes its own queue from the local end, providing LIFO behavior that favors recently submitted work and improves data locality.
-
-When a worker runs out of local work, it attempts to steal older tasks from other worker queues.
-
-```text
-Worker 0                Worker 1                Worker 2
-
-Local queue             Local queue             Local queue
-    |                       |                       |
-    v                       v                       v
- Local LIFO              Local LIFO              Local LIFO
-    |                       |                       |
-    +---------- Work stealing between queues -----+
-```
-
-Work stealing uses opportunistic locking, preventing idle workers from unnecessarily blocking workers that are actively accessing their own queues.
+Stealing uses opportunistic locking and rotating victim selection to reduce contention. Worker-local queues grow dynamically as needed.
 
 ### Waiting
-
-To wait until all tasks submitted to the pool have completed:
 
 ```cpp
 pool.wait();
 ```
 
-Internally, pending work is tracked using atomic counters and atomic wait/notify synchronization.
-
-This avoids continuous polling while waiting for task completion.
+Pending work is tracked through atomic counters and atomic wait/notify synchronization. Waiting does not stop the pool or prevent new submissions. For a defined batch of work, finish submitting the batch before waiting for completion.
 
 ### Shutdown
 
-The thread pool performs graceful shutdown automatically when destroyed.
-
-```cpp
-{
-    te::thread_pool pool;
-
-    pool.enqueue([] {
-        // Work.
-    });
-}
-```
-
-Queued work is completed before worker threads are stopped and joined.
-
-The pool can also be stopped explicitly:
+The pool waits for pending tasks and joins its worker threads when destroyed. It can also be stopped explicitly:
 
 ```cpp
 pool.stop();
 ```
 
+Do not submit tasks concurrently with shutdown. Coordinate all producers before stopping or destroying the pool. Do not call pool-wide `wait()` or `stop()` from a task running in the same pool, since that task contributes to the pending-work counter.
+
 ### Task Storage
 
-Tasks use:
+By default, tasks and worker threads use:
 
 ```cpp
 std::move_only_function<void()>
+std::jthread
 ```
 
-by default.
-
-This allows tasks to own move-only resources and avoids requiring submitted callables to be copyable.
-
-The task and thread implementations can also be customized through template parameters:
+Move-only callables are supported. Compatible task and thread implementations can also be supplied through template parameters:
 
 ```cpp
 te::thread_pool<MyTaskType, MyThreadType> pool;
 ```
 
 ### Intended Use
-
-The thread pool is suitable for general engine workloads such as:
 
 * Resource processing
 * Asset loading
